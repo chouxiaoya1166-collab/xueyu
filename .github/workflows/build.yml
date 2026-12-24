@@ -6,9 +6,7 @@ on:
   push:
     branches:
       - main
-    paths:
-      - "**.zip"
-      - ".github/workflows/build.yml"
+      - master
 
 permissions:
   contents: read
@@ -19,88 +17,140 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # 1. 下载仓库代码
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
+      # 2. 自动寻找真正的 Android 工程 ZIP
       - name: Find and Extract Android Project
         shell: bash
         run: |
           set -eux
 
           mkdir -p extracted
-          ZIP_FILE=""
+          FOUND=""
 
-          for file in ./*.zip; do
-            [ -f "$file" ] || continue
+          for ZIP in ./*.zip; do
+            [ -f "$ZIP" ] || continue
 
-            echo "Checking ZIP: $file"
+            echo "检查压缩包：$ZIP"
 
-            if unzip -Z1 "$file" | grep -qE '(^|/)settings\.gradle$'; then
-              if unzip -Z1 "$file" | grep -qE '(^|/)app/build\.gradle$'; then
-                ZIP_FILE="$file"
-                break
-              fi
+            if unzip -Z1 "$ZIP" | grep -qE '(^|/)settings\.gradle(\.kts)?$' \
+              && unzip -Z1 "$ZIP" | grep -qE '(^|/)app/build\.gradle(\.kts)?$'; then
+              FOUND="$ZIP"
+              break
             fi
           done
 
-          if [ -z "$ZIP_FILE" ]; then
-            echo "ERROR: Android project ZIP not found."
-            echo "Please upload 鳕鱼助手Android工程.zip"
-            ls -lah
+          if [ -z "$FOUND" ]; then
+            echo "错误：没有找到 Android 工程 ZIP。"
+            echo "需要包含 settings.gradle 和 app/build.gradle。"
             exit 1
           fi
 
-          echo "Selected Android ZIP: $ZIP_FILE"
+          echo "找到 Android 工程：$FOUND"
 
-          unzip -q "$ZIP_FILE" -d extracted
+          mkdir -p extracted/project
+          unzip -q "$FOUND" -d extracted/project
 
-          PROJECT_DIR=$(find extracted -type f -name "settings.gradle" -printf '%h\n' | head -n 1)
+          SETTINGS=$(find extracted/project -name settings.gradle -o -name settings.gradle.kts | head -n 1)
 
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: settings.gradle not found."
+          if [ -z "$SETTINGS" ]; then
+            echo "错误：无法定位 settings.gradle"
             exit 1
           fi
 
-          echo "Android project directory: $PROJECT_DIR"
+          PROJECT_DIR=$(dirname "$SETTINGS")
 
-          cp -R "$PROJECT_DIR"/. .
+          echo "Android 工程目录：$PROJECT_DIR"
 
-          if [ ! -f app/build.gradle ]; then
-            echo "ERROR: app/build.gradle not found."
-            find . -maxdepth 4 -type f
+          cp -a "$PROJECT_DIR"/. .
+
+          if [ ! -f app/build.gradle ] && [ ! -f app/build.gradle.kts ]; then
+            echo "错误：缺少 app/build.gradle"
             exit 1
           fi
 
-          echo "Android project extracted successfully."
-
-      - name: Set up Java
-        uses: actions/setup-java@v4
+      # 3. 安装 Java 17
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK packages
+      # 4. 接受 Android SDK 许可证
+      - name: Accept Android SDK Licenses
+        shell: bash
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
-          yes | sdkmanager --licenses || true
+          set -eux
 
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+
+          if [ ! -f "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
+          fi
+
+          if [ -z "$SDKMANAGER" ] || [ ! -f "$SDKMANAGER" ]; then
+            echo "错误：找不到 sdkmanager"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --licenses || true
+
+      # 5. 安装 Android SDK
+      - name: Install Android SDK Packages
+        shell: bash
+        run: |
+          set -eux
+
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+
+          if [ ! -f "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
+          fi
+
+          "$SDKMANAGER" "platforms;android-35"
+          "$SDKMANAGER" "build-tools;35.0.0"
+          "$SDKMANAGER" "platform-tools"
+
+      # 6. 安装 Gradle
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.7"
+          gradle-version: '8.7'
 
+      # 7. 编译 APK
       - name: Build Debug APK
+        shell: bash
         run: |
-          gradle assembleDebug --stacktrace
+          set -eux
 
+          chmod +x gradlew 2>/dev/null || true
+
+          if [ -f gradlew ]; then
+            ./gradlew assembleDebug --stacktrace
+          else
+            gradle assembleDebug --stacktrace
+          fi
+
+      # 8. 检查 APK 是否生成
       - name: Verify APK
+        shell: bash
         run: |
-          test -f app/build/outputs/apk/debug/app-debug.apk
-          ls -lh app/build/outputs/apk/debug/app-debug.apk
+          set -eux
 
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -f "$APK" ]; then
+            echo "错误：APK 没有生成"
+            find app/build/outputs -type f 2>/dev/null || true
+            exit 1
+          fi
+
+          echo "APK 编译成功：$APK"
+          ls -lh "$APK"
+
+      # 9. 上传 APK 安装包
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:

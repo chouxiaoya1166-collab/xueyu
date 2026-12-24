@@ -19,37 +19,49 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. 下载仓库文件
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. 查找并解压 Android 工程
-      - name: Extract Android project
+      - name: Find and Extract Android Project
         shell: bash
         run: |
           set -eux
 
-          ZIP_FILE=$(find . -maxdepth 1 -type f -iname '*.zip' | head -n 1)
+          mkdir -p extracted
+          ZIP_FILE=""
+
+          for file in ./*.zip; do
+            [ -f "$file" ] || continue
+
+            echo "Checking ZIP: $file"
+
+            if unzip -Z1 "$file" | grep -qE '(^|/)settings\.gradle$'; then
+              if unzip -Z1 "$file" | grep -qE '(^|/)app/build\.gradle$'; then
+                ZIP_FILE="$file"
+                break
+              fi
+            fi
+          done
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "ERROR: No ZIP file found in repository root."
+            echo "ERROR: Android project ZIP not found."
+            echo "Please upload 鳕鱼助手Android工程.zip"
+            ls -lah
             exit 1
           fi
 
-          echo "Using ZIP: $ZIP_FILE"
+          echo "Selected Android ZIP: $ZIP_FILE"
 
-          mkdir -p extracted
           unzip -q "$ZIP_FILE" -d extracted
 
           PROJECT_DIR=$(find extracted -type f -name "settings.gradle" -printf '%h\n' | head -n 1)
 
           if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: Android project settings.gradle not found."
-            find extracted -maxdepth 4 -type f
+            echo "ERROR: settings.gradle not found."
             exit 1
           fi
 
-          echo "Android project: $PROJECT_DIR"
+          echo "Android project directory: $PROJECT_DIR"
 
           cp -R "$PROJECT_DIR"/. .
 
@@ -59,14 +71,14 @@ jobs:
             exit 1
           fi
 
-      # 3. 安装 Java
+          echo "Android project extracted successfully."
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      # 4. 安装 Android SDK
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
@@ -75,24 +87,20 @@ jobs:
           sdkmanager "platforms;android-35" "build-tools;35.0.0"
           yes | sdkmanager --licenses || true
 
-      # 5. 安装 Gradle
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
 
-      # 6. 编译 APK
       - name: Build Debug APK
         run: |
           gradle assembleDebug --stacktrace
 
-      # 7. 检查 APK
       - name: Verify APK
         run: |
           test -f app/build/outputs/apk/debug/app-debug.apk
           ls -lh app/build/outputs/apk/debug/app-debug.apk
 
-      # 8. 上传 APK 文件
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
